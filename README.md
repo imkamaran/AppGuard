@@ -3,7 +3,7 @@
 An LSPosed/Xposed module that controls, per app, how selected privacy-sensitive Android APIs behave
 inside that app's process, with a local audit log. Target APKs are not modified.
 
-**Status (v0.5.0):** every listed feature is verified on a device runtime. The companion app has
+**Status (v0.5.1):** every listed feature is verified on a device runtime. The companion app has
 templates, bulk actions, backup/restore, a 7-day privacy report, access notifications, a Quick
 Settings kill switch, and light/dark/system themes with optional dynamic color.
 
