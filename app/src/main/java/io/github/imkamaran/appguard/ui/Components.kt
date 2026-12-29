@@ -1,6 +1,8 @@
 package io.github.imkamaran.appguard.ui
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -112,10 +114,11 @@ fun IconBadge(icon: ImageVector, container: Color, content: Color, size: Dp = 40
 }
 
 /** Small icons for the categories an app's policy changes. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CategoryBadges(categories: List<Category>, modifier: Modifier = Modifier) {
     if (categories.isEmpty()) return
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         for (c in categories) {
             Icon(
                 AppIcons.forCategory(c),
@@ -181,14 +184,15 @@ fun ModeSelector(options: List<ModeOption>, selected: Mode, enabled: Boolean, on
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
+                    .background(if (o.mode == selected) modeColor(o.mode).copy(alpha = 0.09f) else Color.Transparent)
                     .selectable(selected = o.mode == selected, enabled = enabled, role = Role.RadioButton) { onSelect(o.mode) }
-                    .padding(vertical = 4.dp),
+                    .padding(8.dp),
                 verticalAlignment = Alignment.Top,
             ) {
                 RadioButton(selected = o.mode == selected, onClick = null, enabled = enabled, modifier = Modifier.padding(top = 2.dp, end = 4.dp))
                 Column(Modifier.padding(top = 2.dp)) {
                     val alpha = if (enabled) 1f else 0.5f
-                    Text(o.title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha))
+                    Text(o.title, style = MaterialTheme.typography.bodyLarge, color = modeColor(o.mode).copy(alpha = alpha), fontWeight = FontWeight.SemiBold)
                     Text(o.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha))
                 }
             }

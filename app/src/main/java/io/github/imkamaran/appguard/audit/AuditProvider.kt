@@ -52,7 +52,21 @@ class AuditProvider : ContentProvider() {
 
         app.audit.insert(accepted, config.global)
         if (config.global.notifyRestricted) NotificationHelper.notifyRestricted(ctx, accepted)
+        checkThresholds(app, accepted)
         return result(accepted.size)
+    }
+
+    /** Alerts when an app's accesses to a watched category in the last hour reach the threshold. */
+    private fun checkThresholds(app: AppGuardApp, events: List<io.github.imkamaran.appguard.policy.AuditEvent>) {
+        val g = app.policies.state.value.global
+        val threshold = g.alertThresholdPerHour
+        if (threshold <= 0) return
+        val since = System.currentTimeMillis() - 3_600_000L
+        val pairs = events.filter { it.category in g.alertCategories }.map { it.packageName to it.category }.distinct()
+        for ((pkg, category) in pairs) {
+            val n = app.audit.countSince(pkg, category, since)
+            if (n >= threshold) NotificationHelper.notifyThreshold(app, pkg, category, n, threshold)
+        }
     }
 
     private fun consumeBudget(uid: Int, n: Int): Boolean {

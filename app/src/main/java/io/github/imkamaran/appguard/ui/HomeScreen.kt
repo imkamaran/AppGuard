@@ -1,6 +1,8 @@
 package io.github.imkamaran.appguard.ui
 
 import android.os.Build
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,7 +23,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -36,11 +44,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.imkamaran.appguard.ModuleStatus
+import io.github.imkamaran.appguard.R
 import io.github.imkamaran.appguard.audit.AuditFilter
 import io.github.imkamaran.appguard.policy.AuditAction
 import io.github.imkamaran.appguard.policy.AuditEvent
@@ -62,6 +72,7 @@ fun HomeScreen(modifier: Modifier, onOpenApp: (String) -> Unit, onOpenTab: (Scre
     val app = appGuard()
     val config by app.policies.state.collectAsStateWithLifecycle()
     val publish by app.policies.publishStatus.collectAsStateWithLifecycle()
+    val module by ModuleStatus.state.collectAsStateWithLifecycle()
     val auditVersion by app.audit.version.collectAsStateWithLifecycle()
     val tz = remember { TimeZone.getDefault() }
     val recent by produceState(emptyList<AuditEvent>(), auditVersion) {
@@ -100,29 +111,44 @@ fun HomeScreen(modifier: Modifier, onOpenApp: (String) -> Unit, onOpenTab: (Scre
 
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)) {
         item {
+            Row(
+                Modifier.padding(start = 20.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(painterResource(R.drawable.ic_notification), null, tint = MaterialTheme.colorScheme.primary)
+                Text("AppGuard", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            }
             HeroCard(
-                moduleActive = ModuleStatus.isActive,
+                moduleActive = module.isActive,
                 enforcing = config.global.masterEnabled,
                 protectedApps = protectedApps,
                 weeklyEvents = report.sum(),
+                onApps = { onOpenTab(Screen.Apps(protectedOnly = true)) },
+                onEvents = { onOpenTab(Screen.Audit(weekly = true)) },
                 onToggle = { on -> app.policies.updateGlobal { it.copy(masterEnabled = on) } },
             )
         }
-        if (publish.error != null || (!publish.remoteAvailable && ModuleStatus.isActive)) item {
+        if (publish.error != null || (!publish.remoteAvailable && module.isActive)) item {
             SectionCard("Configuration not shared", icon = Icons.Filled.Warning) {
                 StatusLine(publish.error ?: "Scoped apps cannot read the configuration yet.", Tone.BAD)
             }
         }
-        item {
-            SectionCard("What's protected", subtitle = "Apps whose policy changes each kind of data.") {
-                CoverageGrid(perCategory, onClick = { onOpenTab(Screen.Apps) })
-            }
-        }
         item { PrivacyReportCard(report, tz) }
         item {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Privacy controls", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                TextButton(onClick = { onOpenTab(Screen.Apps()) }) { Text("Manage apps") }
+            }
+            CoverageGrid(perCategory) { onOpenTab(Screen.Apps(category = it)) }
+        }
+        item {
             Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Recently protected", style =MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                TextButton(onClick = { onOpenTab(Screen.Audit) }) { Text("See all") }
+                Text("Recently protected", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                TextButton(onClick = { onOpenTab(Screen.Audit()) }) { Text("See all") }
             }
         }
         if (recent.isEmpty()) item {
@@ -142,7 +168,9 @@ fun HomeScreen(modifier: Modifier, onOpenApp: (String) -> Unit, onOpenTab: (Scre
                     Bullet("If an app misbehaves, switch its policy off (or use the kill switch); the app keeps its normal behavior on next start.")
                 }
                 Text(
-                    "Hook API ${ModuleStatus.hookApiVersion.takeIf { ModuleStatus.isActive } ?: "-"} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})" +
+                    "libxposed API ${module.hookApiVersion.takeIf { module.isActive } ?: "-"}" +
+                        (module.frameworkName.takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: "") +
+                        " · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})" +
                         (publish.lastPublishedAt.takeIf { it > 0 }?.let { " · config shared ${formatTime(it)}" } ?: ""),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -154,67 +182,81 @@ fun HomeScreen(modifier: Modifier, onOpenApp: (String) -> Unit, onOpenTab: (Scre
 }
 
 @Composable
-private fun HeroCard(moduleActive: Boolean, enforcing: Boolean, protectedApps: Int, weeklyEvents: Int, onToggle: (Boolean) -> Unit) {
+private fun HeroCard(moduleActive: Boolean, enforcing: Boolean, protectedApps: Int, weeklyEvents: Int, onApps: () -> Unit, onEvents: () -> Unit, onToggle: (Boolean) -> Unit) {
     val cs = MaterialTheme.colorScheme
-    data class Look(val container: Color, val content: Color, val icon: androidx.compose.ui.graphics.vector.ImageVector, val title: String, val body: String)
-    val look = when {
-        !moduleActive -> Look(
-            cs.errorContainer, cs.onErrorContainer, Icons.Filled.Warning, "Module not active",
-            "Enable AppGuard in the LSPosed/Vector manager, then force-stop and reopen AppGuard.",
-        )
-        !enforcing -> Look(cs.tertiaryContainer, cs.onTertiaryContainer, AppIcons.Pause, "Protection paused", "All policies are off until you resume.")
-        else -> Look(
-            cs.primaryContainer, cs.onPrimaryContainer, AppIcons.VerifiedUser, "Protection active",
-            if (protectedApps == 0) "No app has an active policy yet. Open Apps to choose what each app can see."
-            else "Your policies are being enforced.",
-        )
+    val container = when {
+        !moduleActive -> cs.errorContainer
+        enforcing -> cs.primary
+        else -> cs.tertiaryContainer
+    }
+    val content = when {
+        !moduleActive -> cs.onErrorContainer
+        enforcing -> cs.onPrimary
+        else -> cs.onTertiaryContainer
     }
     Card(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-        shape = RoundedCornerShape(28.dp),
-        colors = CardDefaults.cardColors(containerColor = look.container, contentColor = look.content),
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = container, contentColor = content),
     ) {
-        Column(Modifier.padding(20.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconBadge(look.icon, look.content.copy(alpha = 0.12f), look.content, 56.dp)
-                Spacer(Modifier.width(16.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(look.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-                    Text(look.body, style = MaterialTheme.typography.bodyMedium)
+        Column(
+            Modifier.fillMaxWidth().drawBehind {
+                val center = Offset(size.width, size.height * 1.2f)
+                repeat(7) { i ->
+                    drawCircle(content.copy(alpha = 0.09f), (72 + i * 18).dp.toPx(), center, style = Stroke(1.dp.toPx()))
                 }
+            }.padding(20.dp),
+        ) {
+            if (!moduleActive) {
+                Icon(Icons.Filled.Warning, null)
+                Text("Module not active", style = MaterialTheme.typography.titleLarge)
+                Text("Enable AppGuard in the LSPosed/Vector manager, then force-stop and reopen AppGuard.",
+                    style = MaterialTheme.typography.bodyMedium)
+                return@Column
             }
-            if (moduleActive) {
-                Spacer(Modifier.height(16.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    HeroStat("$protectedApps", "protected apps", look.content, Modifier.weight(1f))
-                    HeroStat("$weeklyEvents", "events this week", look.content, Modifier.weight(1f))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        if (enforcing) "Protection active" else "Protection paused",
+                        style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        when {
+                            !enforcing -> "All policies are paused."
+                            protectedApps == 0 -> "Choose apps to protect in Apps."
+                            else -> "Switch off to pause all policies."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
-                Spacer(Modifier.height(12.dp))
-                HorizontalDivider(color = look.content.copy(alpha = 0.15f))
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Enforce policies", style = MaterialTheme.typography.titleSmall)
-                        Text("Kill switch: off pauses every policy within seconds.", style = MaterialTheme.typography.bodySmall)
-                    }
-                    Switch(checked = enforcing, onCheckedChange = onToggle)
-                }
+                Switch(
+                    checked = enforcing, onCheckedChange = onToggle,
+                    modifier = Modifier.semantics { contentDescription = "Enforce policies" },
+                    colors = SwitchDefaults.colors(checkedTrackColor = content, checkedThumbColor = container),
+                )
+            }
+            Spacer(Modifier.height(20.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                HeroStat("$protectedApps", if (protectedApps == 1) "Protected app" else "Protected apps", Modifier.weight(1f).clickable(onClick = onApps))
+                Spacer(Modifier.width(1.dp).height(40.dp).background(content.copy(alpha = 0.3f)))
+                HeroStat("$weeklyEvents", "Events in 7 days", Modifier.weight(1f).clickable(onClick = onEvents).padding(start = 20.dp))
             }
         }
     }
 }
 
 @Composable
-private fun HeroStat(value: String, label: String, color: Color, modifier: Modifier) {
-    Column(modifier.clip(RoundedCornerShape(16.dp)).background(color.copy(alpha = 0.08f)).padding(horizontal = 14.dp, vertical = 10.dp)) {
-        Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Text(label, style = MaterialTheme.typography.labelMedium)
+private fun HeroStat(value: String, label: String, modifier: Modifier) {
+    Column(modifier) {
+        Text(value, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Text(label, style = MaterialTheme.typography.labelLarge)
     }
 }
 
 @Composable
-private fun CoverageGrid(counts: Map<Category, Int>, onClick: () -> Unit) {
+private fun CoverageGrid(counts: Map<Category, Int>, onClick: (Category) -> Unit) {
     val cs = MaterialTheme.colorScheme
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         for (row in PolicySummary.PRIVACY_CATEGORIES.chunked(2)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (c in row) {
@@ -224,25 +266,25 @@ private fun CoverageGrid(counts: Map<Category, Int>, onClick: () -> Unit) {
                         Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(16.dp))
-                            .background(if (on) cs.secondaryContainer else cs.surfaceContainerHighest)
-                            .clickable(onClick = onClick)
+                            .background(if (on) cs.surfaceContainerLow else cs.surfaceContainer)
+                            .clickable { onClick(c) }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        androidx.compose.material3.Icon(
+                        Icon(
                             AppIcons.forCategory(c), contentDescription = null,
-                            tint = if (on) cs.onSecondaryContainer else cs.onSurfaceVariant,
+                            tint = if (on) cs.primary else cs.outline,
                             modifier = Modifier.padding(end = 10.dp),
                         )
                         Column {
                             Text(
                                 if (c == Category.CONTACTS) "Contacts" else c.label,
-                                style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.labelLarge,
                             )
                             Text(
                                 when (n) { 0 -> "Not limited"; 1 -> "1 app"; else -> "$n apps" },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (on) cs.onSecondaryContainer else cs.onSurfaceVariant,
+                                color = if (on) cs.primary else cs.onSurfaceVariant,
                             )
                         }
                     }
@@ -255,6 +297,7 @@ private fun CoverageGrid(counts: Map<Category, Int>, onClick: () -> Unit) {
 
 @Composable
 private fun PrivacyReportCard(report: IntArray, tz: TimeZone) {
+    val progress by animateFloatAsState(if (report.sum() > 0) 1f else 0f, tween(450), label = "Weekly report")
     if (report.sum() == 0) return
     val maxCount = report.max().coerceAtLeast(1)
     val dayLabels = remember(report) {
@@ -263,8 +306,8 @@ private fun PrivacyReportCard(report: IntArray, tz: TimeZone) {
         (0 until REPORT_DAYS).map { fmt.format(Date(cal.timeInMillis)).also { cal.add(Calendar.DAY_OF_YEAR, 1) } }
     }
     val cs = MaterialTheme.colorScheme
-    SectionCard("Privacy report", subtitle = "${report.sum()} events in the last $REPORT_DAYS days") {
-        Row(Modifier.fillMaxWidth().height(128.dp), verticalAlignment = Alignment.Bottom) {
+    SectionCard("Activity over the last 7 days") {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
             for (i in 0 until REPORT_DAYS) {
                 val today = i == REPORT_DAYS - 1
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -272,10 +315,10 @@ private fun PrivacyReportCard(report: IntArray, tz: TimeZone) {
                     Box(
                         Modifier
                             .padding(top = 2.dp)
-                            .width(18.dp)
-                            .height((report[i].toFloat() / maxCount * 80).dp.coerceAtLeast(4.dp))
+                            .width(24.dp)
+                            .height((report[i].toFloat() / maxCount * 64 * progress).dp.coerceAtLeast(4.dp))
                             .clip(RoundedCornerShape(6.dp))
-                            .background(if (report[i] == 0) cs.surfaceVariant else if (today) cs.primary else cs.primary.copy(alpha = 0.55f)),
+                            .background(if (report[i] == 0) cs.outlineVariant else if (today) cs.primary else cs.primary.copy(alpha = 0.55f)),
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(

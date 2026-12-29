@@ -31,7 +31,7 @@ internal object ClipboardHooks {
     fun install(rt: HookRuntime): String {
         val cls = ClipboardManager::class.java
         val counts = linkedMapOf<String, Int>()
-        for ((name, restricted) in READS) counts[name] = hookAllDeclared(cls, name, Read(rt, name, restricted))
+        for ((name, restricted) in READS) counts[name] = hookAllDeclared(rt.xposed, cls, name, Read(rt, name, restricted))
         check(counts.getValue("getPrimaryClip") > 0) { "ClipboardManager.getPrimaryClip not found" }
         return "overloads hooked: " + counts.entries.joinToString { "${it.key}=${it.value}" }
     }
@@ -39,9 +39,9 @@ internal object ClipboardHooks {
     private class Read(rt: HookRuntime, name: String, private val restricted: Any?) : GuardedHook(rt, Feature.CLIPBOARD, depth) {
         private val api = "ClipboardManager.$name"
 
-        override fun before(param: MethodHookParam, policy: EffectivePolicy) {
+        override fun before(call: MethodCall, policy: EffectivePolicy) {
             if (policy.clipboard == Mode.RESTRICT) {
-                param.result = restricted
+                call.result = restricted
                 runtime.record(policy, Category.CLIPBOARD, api, Mode.RESTRICT, AuditAction.RESTRICTED, Outcome.SUCCEEDED, "returned empty clipboard")
             } else {
                 runtime.record(policy, Category.CLIPBOARD, api, policy.clipboard, AuditAction.OBSERVED, Outcome.SUCCEEDED, "passed through")

@@ -13,15 +13,15 @@ val releaseKey = rootProject.file("keystore.properties").takeIf { it.isFile }?.l
 
 android {
     namespace = "io.github.imkamaran.appguard"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         // Must equal PolicySchema.MODULE_PACKAGE: hooked processes locate the shared preferences by it.
         applicationId = "io.github.imkamaran.appguard"
         minSdk = 29
         targetSdk = 34
-        versionCode = 5
-        versionName = "0.5.1"
+        versionCode = 6
+        versionName = "0.6.0"
     }
 
     signingConfigs {
@@ -37,8 +37,8 @@ android {
 
     buildTypes {
         release {
-            // Hook entry points are looked up by name from assets/xposed_init; shrinking is not
-            // worth the risk for a module of this size.
+            // Hook entry points are looked up by name from META-INF/xposed/java_init.list;
+            // shrinking is not worth the risk for a module of this size.
             isMinifyEnabled = false
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
@@ -77,7 +77,9 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
 
     // Provided by LSPosed/Vector at runtime; must not be packaged.
-    compileOnly(libs.xposed.api)
+    compileOnly(libs.libxposed.api)
+    // Companion-app IPC for framework status and RemotePreferences.
+    implementation(libs.libxposed.service)
 
     testImplementation(libs.junit)
 }

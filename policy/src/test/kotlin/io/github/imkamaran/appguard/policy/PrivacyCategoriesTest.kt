@@ -140,8 +140,12 @@ class PrivacyCategoriesTest {
         assertEquals(Mode.RESTRICT, strict.telephony.mode)
         assertEquals("orange_fr", strict.telephony.carrierProfile)
 
+        // Simulate is carried as a mode; the carrier stays a per-app value.
         val t = Templates.fromPolicy("u", "x", existing)
-        assertEquals(Mode.DEFAULT, t.telephony) // SIMULATE is not template-able
+        assertEquals(Mode.SIMULATE, t.telephony)
+        val other = Templates.apply(t, enabled { copy(telephony = TelephonyPolicy(Mode.ALLOW, "ntt_jp")) })
+        assertEquals(Mode.SIMULATE, other.telephony.mode)
+        assertEquals("ntt_jp", other.telephony.carrierProfile)
     }
 
     @Test

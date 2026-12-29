@@ -7,8 +7,12 @@ activityCompose = "1.10.1"
 lifecycle = "2.9.2"
 coroutines = "1.10.2"
 serialization = "1.9.0"
-xposedApi = "82"
+xposed = "102.0.0"
 junit = "4.13.2"
+# Probe app only: exercises the Play services paths AppGuard intercepts.
+playServicesLocation = "21.4.0"
+playServicesAdsIdentifier = "18.3.0"
+playServicesAppset = "16.1.0"
 
 [libraries]
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activityCompose" }
@@ -21,8 +25,12 @@ compose-material3 = { module = "androidx.compose.material3:material3" }
 compose-material-icons-core = { module = "androidx.compose.material:material-icons-core" }
 kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
-xposed-api = { module = "de.robv.android.xposed:api", version.ref = "xposedApi" }
+libxposed-api = { module = "io.github.libxposed:api", version.ref = "xposed" }
+libxposed-service = { module = "io.github.libxposed:service", version.ref = "xposed" }
 junit = { module = "junit:junit", version.ref = "junit" }
+play-services-location = { module = "com.google.android.gms:play-services-location", version.ref = "playServicesLocation" }
+play-services-ads-identifier = { module = "com.google.android.gms:play-services-ads-identifier", version.ref = "playServicesAdsIdentifier" }
+play-services-appset = { module = "com.google.android.gms:play-services-appset", version.ref = "playServicesAppset" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

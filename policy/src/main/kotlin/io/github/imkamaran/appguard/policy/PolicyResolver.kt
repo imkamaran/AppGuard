@@ -13,6 +13,8 @@ data class EffectivePolicy(
     val syntheticAndroidId: String?,
     val deviceInfo: Mode,
     val deviceProfile: DeviceProfile?,
+    /** Also spoof build id, fingerprint, hardware, board, SoC, ro.* properties and the WebView user agent. */
+    val fullBuildProfile: Boolean = false,
     val sensors: Mode,
     /** Sensor TYPE_* values hidden when [sensors] is RESTRICT; empty otherwise. */
     val restrictedSensorTypes: Set<Int>,
@@ -25,6 +27,24 @@ data class EffectivePolicy(
     val restrictedContactAuthorities: Set<String> = emptySet(),
     val telephony: Mode = Mode.ALLOW,
     val carrier: CarrierProfile? = null,
+    /** Serving-cell details reported with [carrier] when [telephony] is SIMULATE. */
+    val cell: SyntheticCell? = null,
+    /** Advertising ID & App Set ID: RESTRICT = zeroed, SIMULATE = [syntheticAdId] / [syntheticAppSetId]. */
+    val advertising: Mode = Mode.ALLOW,
+    val syntheticAdId: String? = null,
+    val syntheticAppSetId: String? = null,
+    /** Locale & time zone: SIMULATE = report [localeTag] / [timeZoneId] as the process defaults. */
+    val locale: Mode = Mode.ALLOW,
+    val localeTag: String? = null,
+    val timeZoneId: String? = null,
+    /** RESTRICT = hide other user-installed apps except [visiblePackages]. */
+    val appList: Mode = Mode.ALLOW,
+    val visiblePackages: Set<String> = emptySet(),
+    val camera: Mode = Mode.ALLOW,
+    val microphone: Mode = Mode.ALLOW,
+    val mediaStore: Mode = Mode.ALLOW,
+    /** MediaStore collections (second URI path segment) answered with no rows when [mediaStore] is RESTRICT. */
+    val restrictedMediaCollections: Set<String> = emptySet(),
     val auditLevel: AuditLevel,
     val redact: Boolean,
     /** AppPolicy.updatedAt; identifies the saved policy version (used by the crash guard). */
@@ -123,12 +143,73 @@ object PolicyResolver {
 
         var telephony = pick(policy.telephony.mode, d.telephony, TelephonyPolicy.SUPPORTED_MODES, "Phone & SIM", issues)
         var carrier: CarrierProfile? = null
+        var cell: SyntheticCell? = null
         if (telephony == Mode.SIMULATE) {
             carrier = CarrierProfiles.byId(policy.telephony.carrierProfile)?.takeIf { it.isWellFormed() }
             if (carrier == null) {
                 issues += "Phone & SIM simulation disabled: unknown carrier '${policy.telephony.carrierProfile}'."
                 telephony = Mode.ALLOW
+            } else if (SyntheticIds.isValidSeed(ids.seed)) {
+                cell = SyntheticIds.cell(policy.packageName, ids.seed, carrier)
+            } else {
+                issues += "Phone & SIM: no identity seed, so cell tower details are hidden instead of simulated."
             }
+        }
+
+        var advertising = pick(ids.advertisingId, d.advertising, IdentifierPolicy.ADVERTISING_MODES, "Advertising ID", issues)
+        var adId: String? = null
+        var appSetId: String? = null
+        when (advertising) {
+            Mode.RESTRICT -> {
+                adId = SyntheticIds.ZERO_ADVERTISING_ID
+                appSetId = SyntheticIds.ZERO_ADVERTISING_ID
+            }
+            Mode.SIMULATE -> if (SyntheticIds.isValidSeed(ids.seed)) {
+                adId = SyntheticIds.advertisingId(policy.packageName, ids.seed)
+                appSetId = SyntheticIds.appSetId(policy.packageName, ids.seed)
+            } else {
+                issues += "Advertising ID simulation disabled: identity seed is missing or malformed."
+                advertising = Mode.ALLOW
+            }
+            else -> Unit
+        }
+
+        // Locale has no category default: Default means Allow.
+        var locale = pick(policy.locale.mode, Mode.ALLOW, LocalePolicy.SUPPORTED_MODES, "Locale & time zone", issues)
+        var localeTag: String? = null
+        var timeZoneId: String? = null
+        if (locale == Mode.SIMULATE) {
+            val source = carrier?.takeIf { policy.locale.matchCarrier }
+            val tag = source?.defaultLanguageTag ?: policy.locale.languageTag
+            val tz = source?.defaultTimeZoneId ?: policy.locale.timeZoneId
+            if (LocaleProfiles.isValidLanguageTag(tag) && LocaleProfiles.isValidTimeZone(tz)) {
+                localeTag = tag
+                timeZoneId = tz
+            } else {
+                issues += "Locale & time zone simulation disabled: '$tag' / '$tz' is not a valid language tag and time zone."
+                locale = Mode.ALLOW
+            }
+        }
+
+        val appList = pick(policy.appList.mode, d.appList, AppListPolicy.SUPPORTED_MODES, "Installed apps", issues)
+        val visible = policy.appList.allowedPackages.filter { PolicySchema.isValidPackageName(it) }.toSet()
+
+        val m = policy.media
+        val camera = pick(m.cameraMode, d.media, MediaPolicy.SUPPORTED_MODES, "Camera", issues)
+        val microphone = pick(m.micMode, d.media, MediaPolicy.SUPPORTED_MODES, "Microphone", issues)
+        var mediaStore = pick(m.mediaStoreMode, d.media, MediaPolicy.SUPPORTED_MODES, "Photos & media", issues)
+        var mediaCollections = emptySet<String>()
+        if (mediaStore == Mode.RESTRICT) {
+            mediaCollections = MediaSources.collectionsOf(m.restrictedMediaSources)
+            if (mediaCollections.isEmpty()) {
+                issues += "Photos & media restriction disabled: no media types selected."
+                mediaStore = Mode.ALLOW
+            }
+        }
+
+        val fullBuild = deviceInfo == Mode.SIMULATE && ids.fullBuildProfile && profile?.hasExtendedFields() == true
+        if (deviceInfo == Mode.SIMULATE && ids.fullBuildProfile && !fullBuild) {
+            issues += "Full build profile disabled: profile '${ids.deviceProfile}' has no extended build fields."
         }
 
         val auditLevel = if (policy.auditEnabled) global.auditLevel else AuditLevel.OFF
@@ -143,6 +224,7 @@ object PolicyResolver {
                 syntheticAndroidId = syntheticAndroidId,
                 deviceInfo = deviceInfo,
                 deviceProfile = profile,
+                fullBuildProfile = fullBuild,
                 sensors = sensors,
                 restrictedSensorTypes = restrictedSensorTypes,
                 network = network,
@@ -152,6 +234,19 @@ object PolicyResolver {
                 restrictedContactAuthorities = contactAuthorities,
                 telephony = telephony,
                 carrier = carrier,
+                cell = cell,
+                advertising = advertising,
+                syntheticAdId = adId,
+                syntheticAppSetId = appSetId,
+                locale = locale,
+                localeTag = localeTag,
+                timeZoneId = timeZoneId,
+                appList = appList,
+                visiblePackages = visible,
+                camera = camera,
+                microphone = microphone,
+                mediaStore = mediaStore,
+                restrictedMediaCollections = mediaCollections,
                 auditLevel = auditLevel,
                 redact = global.redactSensitive,
                 revision = policy.updatedAt,
@@ -184,18 +279,23 @@ object PolicyResolver {
 object PolicySummary {
     /** User-facing privacy categories in display order. */
     val PRIVACY_CATEGORIES: List<Category> = listOf(
-        Category.LOCATION, Category.NETWORK, Category.TELEPHONY, Category.IDENTIFIERS,
-        Category.CONTACTS, Category.CLIPBOARD, Category.SENSORS,
+        Category.LOCATION, Category.NETWORK, Category.TELEPHONY, Category.ENVIRONMENT,
+        Category.IDENTIFIERS, Category.ADVERTISING, Category.APPS, Category.CONTACTS,
+        Category.MEDIA, Category.CLIPBOARD, Category.SENSORS,
     )
 
-    /** Categories this policy actually changes; Allow and audit-only sensors are not protection. */
+    /** Categories this policy actually changes; Allow and audit-only modes are not protection. */
     fun activeCategories(e: EffectivePolicy): List<Category> = PRIVACY_CATEGORIES.filter { c ->
         when (c) {
             Category.LOCATION -> e.location != Mode.ALLOW
             Category.NETWORK -> e.network != Mode.ALLOW
             Category.TELEPHONY -> e.telephony != Mode.ALLOW
+            Category.ENVIRONMENT -> e.locale != Mode.ALLOW
             Category.IDENTIFIERS -> e.androidId != Mode.ALLOW || e.deviceInfo != Mode.ALLOW
+            Category.ADVERTISING -> e.advertising != Mode.ALLOW
+            Category.APPS -> e.appList == Mode.RESTRICT
             Category.CONTACTS -> e.contacts != Mode.ALLOW
+            Category.MEDIA -> e.camera == Mode.RESTRICT || e.microphone == Mode.RESTRICT || e.mediaStore == Mode.RESTRICT
             Category.CLIPBOARD -> e.clipboard != Mode.ALLOW
             Category.SENSORS -> e.sensors == Mode.RESTRICT
             Category.SYSTEM -> false

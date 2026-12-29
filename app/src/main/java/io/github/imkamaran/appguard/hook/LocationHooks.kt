@@ -10,8 +10,6 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
-import android.app.AndroidAppHelper
-import de.robv.android.xposed.XposedBridge
 import io.github.imkamaran.appguard.policy.AuditAction
 import io.github.imkamaran.appguard.policy.Category
 import io.github.imkamaran.appguard.policy.EffectivePolicy
@@ -42,19 +40,22 @@ import java.util.function.Consumer
  * code that calls location APIs from a callback is intercepted normally.
  */
 internal object LocationHooks {
-    /** Shared by all location hooks: only the outermost call of a delegation chain is handled. */
-    private val depth = ThreadLocal<IntArray>()
+    /**
+     * Shared by all location hooks (including the Location parcel hook in [FusedLocationHooks]):
+     * only the outermost call of a delegation chain is handled.
+     */
+    val depth = ThreadLocal<IntArray>()
 
     fun install(rt: HookRuntime): String {
         val lm = LocationManager::class.java
         val counts = linkedMapOf<String, Int>()
 
-        XposedBridge.hookMethod(lm.getDeclaredMethod("getLastKnownLocation", String::class.java), LastKnown(rt))
+        hookMethod(rt.xposed, lm.getDeclaredMethod("getLastKnownLocation", String::class.java), "LocationManager.getLastKnownLocation", LastKnown(rt))
         counts["getLastKnownLocation"] = 1
-        if (Build.VERSION.SDK_INT >= 30) counts["getCurrentLocation"] = hookAllDeclared(lm, "getCurrentLocation", CurrentLocation(rt))
-        counts["requestLocationUpdates"] = hookAllDeclared(lm, "requestLocationUpdates", RequestUpdates(rt, single = false))
-        counts["requestSingleUpdate"] = hookAllDeclared(lm, "requestSingleUpdate", RequestUpdates(rt, single = true))
-        counts["removeUpdates"] = hookAllDeclared(lm, "removeUpdates", RemoveUpdates(rt))
+        if (Build.VERSION.SDK_INT >= 30) counts["getCurrentLocation"] = hookAllDeclared(rt.xposed, lm, "getCurrentLocation", CurrentLocation(rt))
+        counts["requestLocationUpdates"] = hookAllDeclared(rt.xposed, lm, "requestLocationUpdates", RequestUpdates(rt, single = false))
+        counts["requestSingleUpdate"] = hookAllDeclared(rt.xposed, lm, "requestSingleUpdate", RequestUpdates(rt, single = true))
+        counts["removeUpdates"] = hookAllDeclared(rt.xposed, lm, "removeUpdates", RemoveUpdates(rt))
 
         check(counts.getValue("requestLocationUpdates") > 0) { "no requestLocationUpdates overloads found" }
         return "overloads hooked: " + counts.entries.joinToString { "${it.key}=${it.value}" }
@@ -64,17 +65,19 @@ internal object LocationHooks {
         "fix " + Redact.coordinates(spec.latitude, spec.longitude, policy.redact)
 
     private class LastKnown(rt: HookRuntime) : GuardedHook(rt, Feature.LOCATION, depth) {
-        override fun after(param: MethodHookParam, policy: EffectivePolicy) {
+        override val hasAfter: Boolean get() = true
+
+        override fun after(call: MethodCall, policy: EffectivePolicy) {
             val api = "LocationManager.getLastKnownLocation"
-            if (param.hasThrowable()) return
+            if (call.hasThrowable) return
             when (policy.location) {
                 Mode.SIMULATE -> {
                     val spec = policy.locationSpec ?: return
-                    param.result = SyntheticLocation.create(param.args.getOrNull(0) as? String, spec)
+                    call.result = SyntheticLocation.create(runtime, call.args.getOrNull(0) as? String, spec)
                     runtime.record(policy, Category.LOCATION, api, Mode.SIMULATE, AuditAction.SIMULATED, Outcome.SUCCEEDED, describeFix(policy, spec))
                 }
                 Mode.RESTRICT -> {
-                    param.result = null
+                    call.result = null
                     runtime.record(policy, Category.LOCATION, api, Mode.RESTRICT, AuditAction.RESTRICTED, Outcome.SUCCEEDED, "returned null")
                 }
                 else -> runtime.record(policy, Category.LOCATION, api, policy.location, AuditAction.OBSERVED, Outcome.SUCCEEDED, "passed through")
@@ -84,7 +87,7 @@ internal object LocationHooks {
 
     private class CurrentLocation(rt: HookRuntime) : GuardedHook(rt, Feature.LOCATION, depth) {
         @Suppress("UNCHECKED_CAST")
-        override fun before(param: MethodHookParam, policy: EffectivePolicy) {
+        override fun before(call: MethodCall, policy: EffectivePolicy) {
             val api = "LocationManager.getCurrentLocation"
             val mode = policy.location
             if (mode != Mode.SIMULATE && mode != Mode.RESTRICT) {
@@ -92,17 +95,17 @@ internal object LocationHooks {
                 return
             }
             if (!runtime.hasLocationPermission()) return // let the platform throw as usual
-            val executor = param.args.firstOrNull { it is Executor } as? Executor
-            val consumer = param.args.firstOrNull { it is Consumer<*> } as? Consumer<Location?>
+            val executor = call.args.firstOrNull { it is Executor } as? Executor
+            val consumer = call.args.firstOrNull { it is Consumer<*> } as? Consumer<Location?>
             val action = if (mode == Mode.SIMULATE) AuditAction.SIMULATED else AuditAction.RESTRICTED
             if (executor == null || consumer == null) {
                 runtime.record(policy, Category.LOCATION, api, mode, action, Outcome.FAILED, "unrecognized overload; passed through")
                 return
             }
-            val provider = param.args.firstOrNull { it is String } as? String
+            val provider = call.args.firstOrNull { it is String } as? String
             val spec = policy.locationSpec
-            val fix = if (mode == Mode.SIMULATE && spec != null) SyntheticLocation.create(provider, spec) else null
-            param.result = null
+            val fix = if (mode == Mode.SIMULATE && spec != null) SyntheticLocation.create(runtime, provider, spec) else null
+            call.result = null
             SimulatedUpdates.post { executor.execute { consumer.accept(fix) } }
             val detail = if (fix != null && spec != null) describeFix(policy, spec) else "delivered null"
             runtime.record(policy, Category.LOCATION, api, mode, action, Outcome.SUCCEEDED, detail)
@@ -110,9 +113,9 @@ internal object LocationHooks {
     }
 
     private class RequestUpdates(rt: HookRuntime, private val single: Boolean) : GuardedHook(rt, Feature.LOCATION, depth) {
-        override fun before(param: MethodHookParam, policy: EffectivePolicy) {
+        override fun before(call: MethodCall, policy: EffectivePolicy) {
             val api = if (single) "LocationManager.requestSingleUpdate" else "LocationManager.requestLocationUpdates"
-            val args = param.args
+            val args = call.args
             val target: Any? = args.firstOrNull { it is LocationListener || it is PendingIntent }
             val mode = policy.location
 
@@ -130,7 +133,7 @@ internal object LocationHooks {
                 return
             }
 
-            param.result = null // the system never sees this registration
+            call.result = null // the system never sees this registration
             if (mode == Mode.RESTRICT) {
                 SimulatedUpdates.stop(target)
                 runtime.record(policy, Category.LOCATION, api, mode, action, Outcome.SUCCEEDED, "registration suppressed")
@@ -155,20 +158,44 @@ internal object LocationHooks {
     }
 
     private class RemoveUpdates(rt: HookRuntime) : GuardedHook(rt, Feature.LOCATION, depth) {
-        override fun before(param: MethodHookParam, policy: EffectivePolicy) {
-            param.args.firstOrNull()?.let { SimulatedUpdates.stop(it) }
+        override fun before(call: MethodCall, policy: EffectivePolicy) {
+            call.args.firstOrNull()?.let { SimulatedUpdates.stop(it) }
         }
     }
 }
 
 internal object SyntheticLocation {
-    fun create(provider: String?, spec: LocationSpec): Location = Location(provider ?: LocationManager.GPS_PROVIDER).apply {
-        latitude = spec.latitude
-        longitude = spec.longitude
-        accuracy = spec.accuracyMeters
-        spec.altitudeMeters?.let { altitude = it }
-        time = System.currentTimeMillis()
-        elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
+    fun create(runtime: HookRuntime, provider: String?, spec: LocationSpec): Location =
+        Location(provider ?: LocationManager.GPS_PROVIDER).also {
+            it.time = System.currentTimeMillis()
+            it.elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
+            overwrite(runtime, it, spec)
+        }
+
+    /**
+     * Replaces everything in [target] that describes where the device is (coordinates, accuracy,
+     * altitude, motion and extras such as a nested network fix), keeping provider and timing.
+     */
+    fun overwrite(runtime: HookRuntime, target: Location, spec: LocationSpec) {
+        val fix = runtime.jitter.next(spec)
+        target.latitude = fix.latitude
+        target.longitude = fix.longitude
+        target.accuracy = fix.accuracyMeters
+        val alt = fix.altitudeMeters
+        if (alt != null) target.altitude = alt else target.removeAltitude()
+        if (Build.VERSION.SDK_INT >= 33) {
+            target.removeVerticalAccuracy()
+            target.removeBearingAccuracy()
+            target.removeSpeedAccuracy()
+        } else {
+            target.verticalAccuracyMeters = fix.accuracyMeters * 1.5f
+        }
+        val bearing = fix.bearingDegrees
+        @Suppress("DEPRECATION")
+        if (bearing != null) target.bearing = bearing else target.removeBearing()
+        @Suppress("DEPRECATION")
+        if (fix.speedMetersPerSecond > 0f) target.speed = fix.speedMetersPerSecond else target.removeSpeed()
+        target.extras = null
     }
 }
 
@@ -192,7 +219,7 @@ internal object SimulatedUpdates {
         }
     }
 
-    fun intervalFrom(args: Array<Any?>): Long {
+    fun intervalFrom(args: List<Any?>): Long {
         val raw = args.firstOrNull { it is Long } as? Long
             ?: args.firstNotNullOfOrNull { a ->
                 if (a == null || a.javaClass.name != "android.location.LocationRequest") null
@@ -245,7 +272,7 @@ internal object SimulatedUpdates {
                     stop(target)
                     return
                 }
-                deliver(SyntheticLocation.create(provider, spec))
+                deliver(SyntheticLocation.create(runtime, provider, spec))
                 if (single) stop(target) else handler.postDelayed(this, intervalMs)
             } catch (t: Throwable) {
                 HookLog.limited("location-session", "synthetic location session stopped", t)
@@ -260,7 +287,7 @@ internal object SimulatedUpdates {
                     if (executor != null) executor.execute(call) else Handler(looper ?: Looper.getMainLooper()).post(call)
                 }
                 is PendingIntent -> {
-                    val ctx = AndroidAppHelper.currentApplication() ?: return
+                    val ctx = AppContext.currentApplication() ?: return
                     try {
                         target.send(ctx, 0, Intent().putExtra(LocationManager.KEY_LOCATION_CHANGED, fix))
                     } catch (_: PendingIntent.CanceledException) {

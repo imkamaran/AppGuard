@@ -12,6 +12,7 @@ import io.github.imkamaran.appguard.policy.EffectivePolicy
 import io.github.imkamaran.appguard.policy.Feature
 import io.github.imkamaran.appguard.policy.Mode
 import io.github.imkamaran.appguard.policy.Outcome
+import io.github.imkamaran.appguard.policy.SyntheticCell
 
 /**
  * Carrier, SIM and phone-number reads. TelephonyManager and SubscriptionManager getters run in the
@@ -105,33 +106,105 @@ internal object TelephonyHooks {
 
     private val CELL_IDENTITY_BASE: Class<*> = Class.forName("android.telephony.CellIdentity")
 
+    private class CellSpec(val restricted: Any?, val simulated: (SyntheticCell) -> Any?)
+
+    private val UNAVAILABLE = CellInfo.UNAVAILABLE
+    private const val LEGACY_UNKNOWN = -1
+
+    /**
+     * Tower details that let a cell database place the device (TAC/LAC + cell id) or fingerprint
+     * the cell (PCI, channel). Restrict reports them as unavailable; Simulate reports values from
+     * [SyntheticCell], which belong to the simulated carrier's country. CDMA base stations even
+     * publish their own coordinates; those are unavailable in both modes.
+     */
+    private val CELL_DETAILS: Map<String, Map<String, CellSpec>> = linkedMapOf(
+        "android.telephony.CellIdentityLte" to linkedMapOf(
+            "getTac" to CellSpec(UNAVAILABLE) { it.tac },
+            "getCi" to CellSpec(UNAVAILABLE) { it.eci },
+            "getPci" to CellSpec(UNAVAILABLE) { it.pci },
+            "getEarfcn" to CellSpec(UNAVAILABLE) { it.earfcn },
+        ),
+        "android.telephony.CellIdentityNr" to linkedMapOf(
+            "getTac" to CellSpec(UNAVAILABLE) { it.tac },
+            "getNci" to CellSpec(CellInfo.UNAVAILABLE_LONG) { it.nci },
+            "getPci" to CellSpec(UNAVAILABLE) { it.nrPci },
+            "getNrarfcn" to CellSpec(UNAVAILABLE) { it.nrarfcn },
+        ),
+        "android.telephony.CellIdentityGsm" to linkedMapOf(
+            "getLac" to CellSpec(UNAVAILABLE) { it.lac },
+            "getCid" to CellSpec(UNAVAILABLE) { it.gsmCid },
+            "getArfcn" to CellSpec(UNAVAILABLE) { it.arfcn },
+            "getBsic" to CellSpec(UNAVAILABLE) { it.bsic },
+        ),
+        "android.telephony.CellIdentityWcdma" to linkedMapOf(
+            "getLac" to CellSpec(UNAVAILABLE) { it.lac },
+            "getCid" to CellSpec(UNAVAILABLE) { it.umtsCid },
+            "getPsc" to CellSpec(UNAVAILABLE) { it.psc },
+            "getUarfcn" to CellSpec(UNAVAILABLE) { it.uarfcn },
+        ),
+        "android.telephony.CellIdentityTdscdma" to linkedMapOf(
+            "getLac" to CellSpec(UNAVAILABLE) { it.lac },
+            "getCid" to CellSpec(UNAVAILABLE) { it.umtsCid },
+            "getCpid" to CellSpec(UNAVAILABLE) { it.cpid },
+            "getUarfcn" to CellSpec(UNAVAILABLE) { it.uarfcn },
+        ),
+        "android.telephony.CellIdentityCdma" to linkedMapOf(
+            "getNetworkId" to CellSpec(UNAVAILABLE) { UNAVAILABLE },
+            "getSystemId" to CellSpec(UNAVAILABLE) { UNAVAILABLE },
+            "getBasestationId" to CellSpec(UNAVAILABLE) { UNAVAILABLE },
+            "getLatitude" to CellSpec(UNAVAILABLE) { UNAVAILABLE },
+            "getLongitude" to CellSpec(UNAVAILABLE) { UNAVAILABLE },
+        ),
+        // TelephonyManager.getCellLocation (deprecated, still answered): -1 means unknown.
+        "android.telephony.gsm.GsmCellLocation" to linkedMapOf(
+            "getLac" to CellSpec(LEGACY_UNKNOWN) { it.tac },
+            "getCid" to CellSpec(LEGACY_UNKNOWN) { it.eci },
+            "getPsc" to CellSpec(LEGACY_UNKNOWN) { LEGACY_UNKNOWN },
+        ),
+        "android.telephony.cdma.CdmaCellLocation" to linkedMapOf(
+            "getBaseStationId" to CellSpec(LEGACY_UNKNOWN) { LEGACY_UNKNOWN },
+            "getBaseStationLatitude" to CellSpec(Int.MAX_VALUE) { Int.MAX_VALUE },
+            "getBaseStationLongitude" to CellSpec(Int.MAX_VALUE) { Int.MAX_VALUE },
+            "getSystemId" to CellSpec(LEGACY_UNKNOWN) { LEGACY_UNKNOWN },
+            "getNetworkId" to CellSpec(LEGACY_UNKNOWN) { LEGACY_UNKNOWN },
+        ),
+    )
+
     fun install(rt: HookRuntime): String {
         val counts = linkedMapOf<String, Int>()
         for ((name, spec) in TELEPHONY) {
-            counts[name] = hookAllDeclared(TelephonyManager::class.java, name, Value(rt, "TelephonyManager.$name", tmDepth, spec))
+            counts[name] = hookAllDeclared(rt.xposed, TelephonyManager::class.java, name, Value(rt, "TelephonyManager.$name", tmDepth, spec))
         }
         for ((name, empty) in SUBSCRIPTIONS) {
             counts[name] = hookAllDeclared(
-                SubscriptionManager::class.java, name,
+                rt.xposed, SubscriptionManager::class.java, name,
                 Value(rt, "SubscriptionManager.$name", smDepth, Spec(empty()) { empty() }),
             )
         }
         for ((name, spec) in SERVICE_STATE) {
             counts["ServiceState.$name"] = hookAllDeclared(
-                ServiceState::class.java, name, Value(rt, "ServiceState.$name", ssDepth, spec),
+                rt.xposed, ServiceState::class.java, name, Value(rt, "ServiceState.$name", ssDepth, spec),
             )
         }
         for (cls in CELL_IDENTITY_CLASSES) {
             var n = 0
             for ((name, spec) in CELL_IDENTITY) {
-                n += hookAllDeclared(cls, name, Value(rt, "${cls.simpleName}.$name", ciDepth, spec))
+                n += hookAllDeclared(rt.xposed, cls, name, Value(rt, "${cls.simpleName}.$name", ciDepth, spec))
             }
             counts[cls.simpleName] = n
         }
         for ((name, spec) in CELL_IDENTITY_NAME) {
             counts["CellIdentity.$name"] = hookAllDeclared(
-                CELL_IDENTITY_BASE, name, Value(rt, "CellIdentity.$name", ciDepth, spec),
+                rt.xposed, CELL_IDENTITY_BASE, name, Value(rt, "CellIdentity.$name", ciDepth, spec),
             )
+        }
+        for ((className, getters) in CELL_DETAILS) {
+            val cls = runCatching { Class.forName(className) }.getOrNull() ?: continue
+            var n = 0
+            for ((name, spec) in getters) {
+                n += hookAllDeclared(rt.xposed, cls, name, CellValue(rt, "${cls.simpleName}.$name", spec))
+            }
+            counts["${cls.simpleName} details"] = n
         }
         check(counts.getValue("getSimOperator") > 0) { "TelephonyManager.getSimOperator not found" }
         return "hooked: " + counts.entries.filter { it.value > 0 }.joinToString { "${it.key}=${it.value}" }
@@ -143,15 +216,15 @@ internal object TelephonyHooks {
         family: ThreadLocal<IntArray>,
         private val spec: Spec,
     ) : GuardedHook(rt, Feature.TELEPHONY, family) {
-        override fun before(param: MethodHookParam, policy: EffectivePolicy) {
+        override fun before(call: MethodCall, policy: EffectivePolicy) {
             when (policy.telephony) {
                 Mode.RESTRICT -> {
-                    param.result = fresh(spec.restricted)
+                    call.result = fresh(spec.restricted)
                     runtime.record(policy, Category.TELEPHONY, api, Mode.RESTRICT, AuditAction.RESTRICTED, Outcome.SUCCEEDED, "reported no SIM")
                 }
                 Mode.SIMULATE -> {
                     val carrier = policy.carrier ?: return
-                    param.result = fresh(spec.simulated(carrier))
+                    call.result = fresh(spec.simulated(carrier))
                     runtime.record(policy, Category.TELEPHONY, api, Mode.SIMULATE, AuditAction.SIMULATED, Outcome.SUCCEEDED, "carrier ${carrier.id}")
                 }
                 else -> runtime.record(policy, Category.TELEPHONY, api, policy.telephony, AuditAction.OBSERVED, Outcome.SUCCEEDED, "passed through")
@@ -160,5 +233,23 @@ internal object TelephonyHooks {
 
         /** Never hand the same mutable list to two callers. */
         private fun fresh(v: Any?): Any? = if (v is ArrayList<*>) ArrayList<Any?>() else v
+    }
+
+    private class CellValue(rt: HookRuntime, private val api: String, private val spec: CellSpec) :
+        GuardedHook(rt, Feature.TELEPHONY, ciDepth) {
+        override fun before(call: MethodCall, policy: EffectivePolicy) {
+            when (policy.telephony) {
+                Mode.RESTRICT -> {
+                    call.result = spec.restricted
+                    runtime.record(policy, Category.TELEPHONY, api, Mode.RESTRICT, AuditAction.RESTRICTED, Outcome.SUCCEEDED, "cell details hidden")
+                }
+                Mode.SIMULATE -> {
+                    val cell = policy.cell
+                    call.result = if (cell != null) spec.simulated(cell) else spec.restricted
+                    runtime.record(policy, Category.TELEPHONY, api, Mode.SIMULATE, AuditAction.SIMULATED, Outcome.SUCCEEDED, if (cell != null) "synthetic cell" else "cell details hidden")
+                }
+                else -> runtime.record(policy, Category.TELEPHONY, api, policy.telephony, AuditAction.OBSERVED, Outcome.SUCCEEDED, "passed through")
+            }
+        }
     }
 }

@@ -31,28 +31,28 @@ internal object NetworkHooks {
         // SSID/BSSID are decided after the getter so Simulate can keep Android's own redaction
         // (e.g. NetworkCapabilities copies without location info); replacing a redacted value
         // with a plausible one would make the spoofing detectable.
-        counts["getSSID"] = hookAllDeclared(info, "getSSID", Value(rt, "WifiInfo.getSSID", sensitive = true, afterCall = true) { p, real ->
+        counts["getSSID"] = hookAllDeclared(rt.xposed, info, "getSSID", Value(rt, "WifiInfo.getSSID", sensitive = true, afterCall = true) { p, real ->
             when {
                 p.network != Mode.SIMULATE -> UNKNOWN_SSID
                 real == null || real == UNKNOWN_SSID -> PASS
                 else -> p.syntheticSsid?.let { "\"$it\"" } ?: PASS
             }
         })
-        counts["getBSSID"] = hookAllDeclared(info, "getBSSID", Value(rt, "WifiInfo.getBSSID", sensitive = true, afterCall = true) { p, real ->
+        counts["getBSSID"] = hookAllDeclared(rt.xposed, info, "getBSSID", Value(rt, "WifiInfo.getBSSID", sensitive = true, afterCall = true) { p, real ->
             when {
                 p.network != Mode.SIMULATE -> NO_MAC
                 real == null || real == NO_MAC -> PASS
                 else -> p.syntheticBssid ?: PASS
             }
         })
-        counts["getMacAddress"] = hookAllDeclared(info, "getMacAddress", Value(rt, "WifiInfo.getMacAddress") { _, _ -> NO_MAC })
-        counts["getIpAddress"] = hookAllDeclared(info, "getIpAddress", Value(rt, "WifiInfo.getIpAddress") { p, _ ->
+        counts["getMacAddress"] = hookAllDeclared(rt.xposed, info, "getMacAddress", Value(rt, "WifiInfo.getMacAddress") { _, _ -> NO_MAC })
+        counts["getIpAddress"] = hookAllDeclared(rt.xposed, info, "getIpAddress", Value(rt, "WifiInfo.getIpAddress") { p, _ ->
             if (p.network == Mode.SIMULATE) PASS else 0
         })
-        counts["getScanResults"] = hookAllDeclared(WifiManager::class.java, "getScanResults", Value(rt, "WifiManager.getScanResults") { _, _ ->
+        counts["getScanResults"] = hookAllDeclared(rt.xposed, WifiManager::class.java, "getScanResults", Value(rt, "WifiManager.getScanResults") { _, _ ->
             ArrayList<ScanResult>()
         })
-        counts["getHardwareAddress"] = hookAllDeclared(NetworkInterface::class.java, "getHardwareAddress", Value(rt, "NetworkInterface.getHardwareAddress") { _, _ ->
+        counts["getHardwareAddress"] = hookAllDeclared(rt.xposed, NetworkInterface::class.java, "getHardwareAddress", Value(rt, "NetworkInterface.getHardwareAddress") { _, _ ->
             null
         })
         check(counts.getValue("getSSID") > 0) { "WifiInfo.getSSID not found" }
@@ -70,22 +70,22 @@ internal object NetworkHooks {
     ) : GuardedHook(rt, Feature.NETWORK) {
         override val hasAfter: Boolean get() = afterCall
 
-        override fun before(param: MethodHookParam, policy: EffectivePolicy) {
-            if (!afterCall) decide(param, policy, null)
+        override fun before(call: MethodCall, policy: EffectivePolicy) {
+            if (!afterCall) decide(call, policy, null)
         }
 
-        override fun after(param: MethodHookParam, policy: EffectivePolicy) {
-            if (afterCall && !param.hasThrowable()) decide(param, policy, param.result)
+        override fun after(call: MethodCall, policy: EffectivePolicy) {
+            if (afterCall && !call.hasThrowable) decide(call, policy, call.result)
         }
 
-        private fun decide(param: MethodHookParam, policy: EffectivePolicy, real: Any?) {
+        private fun decide(call: MethodCall, policy: EffectivePolicy, real: Any?) {
             val mode = policy.network
             val value = if (mode == Mode.ALLOW) PASS else pick(policy, real)
             if (value === PASS) {
                 runtime.record(policy, Category.NETWORK, api, mode, AuditAction.OBSERVED, Outcome.SUCCEEDED, "passed through")
                 return
             }
-            param.result = value
+            call.result = value
             if (mode == Mode.SIMULATE) {
                 val detail = if (sensitive) Redact.value(value?.toString(), policy.redact) else "synthetic value"
                 runtime.record(policy, Category.NETWORK, api, mode, AuditAction.SIMULATED, Outcome.SUCCEEDED, detail)

@@ -6,6 +6,9 @@ local.properties
 *.iml
 .DS_Store
 captures/
+# Output of editor Kotlin/Java language servers (VS Code, Eclipse)
+bin/
+.vscode/
 
 # Signing material must never be committed
 *.jks

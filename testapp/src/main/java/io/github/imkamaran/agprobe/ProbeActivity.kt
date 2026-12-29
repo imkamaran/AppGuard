@@ -122,6 +122,19 @@ class ProbeActivity : Activity() {
             "calllog" -> queryProbe("calllog", CallLog.Calls.CONTENT_URI, arrayOf(CallLog.Calls._ID, CallLog.Calls.NUMBER))
             "calendar" -> queryProbe("calendar", CalendarContract.Events.CONTENT_URI, arrayOf(CalendarContract.Events._ID, CalendarContract.Events.TITLE))
             "phone" -> phone()
+            "v6" -> listOf("fused", "adid", "appset", "locale", "apps", "camera", "mic", "media", "geocoder", "android_id_alt", "build_full", "contacts_client").forEach { run(it) }
+            "fused" -> V6Probes.fused(this, ::report)
+            "adid" -> V6Probes.adId(this, ::report)
+            "appset" -> V6Probes.appSet(this, ::report)
+            "locale" -> V6Probes.locale(this, ::report)
+            "apps" -> V6Probes.apps(this, ::report)
+            "camera" -> V6Probes.camera(this, ::report)
+            "mic" -> V6Probes.mic(this, ::report)
+            "media" -> V6Probes.media(this, ::report)
+            "geocoder" -> V6Probes.geocoder(this, ::report)
+            "android_id_alt" -> V6Probes.androidIdAlt(this, ::report)
+            "build_full" -> V6Probes.buildFull(this, ::report)
+            "contacts_client" -> V6Probes.contactsClient(this, ::report)
             else -> report("error", "unknown probe $probe")
         }
     }
@@ -279,6 +292,16 @@ class ProbeActivity : Activity() {
             }
             "${id.javaClass.simpleName} mcc=$mcc mnc=$mnc mobileNetworkOperator=$mno"
         })
+        // Tower details a cell database can locate.
+        report("phone.cell_details", guard {
+            when (val id = tm.allCellInfo?.firstOrNull()?.cellIdentity ?: return@guard "none") {
+                is CellIdentityLte -> "lte tac=${id.tac} ci=${id.ci} pci=${id.pci} earfcn=${id.earfcn}"
+                is CellIdentityGsm -> "gsm lac=${id.lac} cid=${id.cid} arfcn=${id.arfcn} bsic=${id.bsic}"
+                is CellIdentityWcdma -> "wcdma lac=${id.lac} cid=${id.cid} psc=${id.psc} uarfcn=${id.uarfcn}"
+                is CellIdentityNr -> "nr tac=${id.tac} nci=${id.nci} pci=${id.pci} nrarfcn=${id.nrarfcn}"
+                else -> id.javaClass.simpleName
+            }
+        })
     }
 
     /** Median per-call cost of hooked APIs over several rounds; compare target vs control. */
@@ -331,6 +354,19 @@ class ProbeActivity : Activity() {
             "Call log" to "calllog",
             "Calendar" to "calendar",
             "Phone & SIM" to "phone",
+            "All v6 probes" to "v6",
+            "Play services location" to "fused",
+            "Advertising ID" to "adid",
+            "App Set ID" to "appset",
+            "Locale & time zone" to "locale",
+            "Installed apps" to "apps",
+            "Camera" to "camera",
+            "Microphone" to "mic",
+            "Media library" to "media",
+            "Geocoder" to "geocoder",
+            "Android ID (other paths)" to "android_id_alt",
+            "Full build profile" to "build_full",
+            "Contacts (provider client)" to "contacts_client",
         )
 
         fun fmt(l: Location?): String =

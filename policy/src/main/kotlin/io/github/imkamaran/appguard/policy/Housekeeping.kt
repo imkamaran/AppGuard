@@ -36,7 +36,9 @@ object BackupCodec {
         pretty.encodeToString(ConfigBackup.serializer(), ConfigBackup(format = ConfigBackup.FORMAT, exportedAt = now, appVersion = appVersion, config = config))
 
     /** Validates a backup. Never partially applies: either a complete, sanitized config or a rejection. */
-    fun import(raw: String?): ImportResult {
+    fun import(input: String?): ImportResult {
+        // Editors such as Notepad save UTF-8 with a byte-order mark, which JSON parsers reject.
+        val raw = input?.let(PolicySchema::stripBom)
         if (raw.isNullOrBlank()) return ImportResult.Rejected("The file is empty.")
         if (raw.length > ConfigBackup.MAX_CHARS) return ImportResult.Rejected("The file is too large to be an AppGuard backup.")
         val backup = try {
@@ -75,6 +77,7 @@ object BackupCodec {
                 global = PolicySchema.sanitize(backup.config.global),
                 policies = policies,
                 templates = templates,
+                savedLocations = SavedLocations.sanitize(backup.config.savedLocations),
             ),
             notes,
         )
@@ -85,14 +88,22 @@ object BackupCodec {
 object RestartAdvisor {
     /**
      * Settings read only at process start: whether hooks are installed at all (enabled), the
-     * android.os.Build profile, and the policy revision the crash guard tracks.
+     * android.os.Build profile, and the process locale and time zone.
      */
     fun startupFieldsDiffer(old: AppPolicy?, new: AppPolicy): Boolean {
         if (old == null) return new.enabled
         if (!old.enabled && new.enabled) return true
         val o = old.identifiers
         val n = new.identifiers
-        return o.deviceInfo != n.deviceInfo || (n.deviceInfo != Mode.ALLOW && o.deviceProfile != n.deviceProfile)
+        if (o.deviceInfo != n.deviceInfo) return true
+        if (n.deviceInfo != Mode.ALLOW && (o.deviceProfile != n.deviceProfile || o.fullBuildProfile != n.fullBuildProfile)) return true
+        val ol = old.locale
+        val nl = new.locale
+        if (ol.mode != nl.mode) return true
+        if (nl.mode == Mode.ALLOW || nl.mode == Mode.DEFAULT) return false
+        if (ol.matchCarrier != nl.matchCarrier || ol.languageTag != nl.languageTag || ol.timeZoneId != nl.timeZoneId) return true
+        // A locale that follows the carrier changes with the carrier.
+        return nl.matchCarrier && (old.telephony.mode != new.telephony.mode || old.telephony.carrierProfile != new.telephony.carrierProfile)
     }
 
     /** [lastStartReportAt]: newest hook report from the app's process, or null if none. */

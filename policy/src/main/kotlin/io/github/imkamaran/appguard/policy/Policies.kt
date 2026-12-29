@@ -18,11 +18,15 @@ enum class Category(val label: String) {
     LOCATION("Location"),
     CLIPBOARD("Clipboard"),
     IDENTIFIERS("Identifiers"),
+    ADVERTISING("Ad & app IDs"),
     SENSORS("Sensors"),
     SYSTEM("System"),
     NETWORK("Network"),
     CONTACTS("Contacts & calendar"),
     TELEPHONY("Phone & SIM"),
+    ENVIRONMENT("Locale & time zone"),
+    APPS("Installed apps"),
+    MEDIA("Media & mic/cam"),
 }
 
 @Serializable
@@ -34,11 +38,23 @@ data class LocationPolicy(
     val accuracyMeters: Float? = null,
     /** Altitude in meters above WGS84; null means "no altitude" on the synthetic fix. */
     val altitudeMeters: Double? = null,
+    /** Optional random-walk drift radius in meters (0 = static coordinates, max 200). */
+    val jitterMeters: Float = 0f,
 ) {
     companion object {
         val SUPPORTED_MODES = listOf(Mode.DEFAULT, Mode.ALLOW, Mode.RESTRICT, Mode.SIMULATE)
     }
 }
+
+@Serializable
+data class SavedLocation(
+    val id: String,
+    val label: String,
+    val latitude: Double,
+    val longitude: Double,
+    val accuracyMeters: Float? = null,
+    val altitudeMeters: Double? = null,
+)
 
 @Serializable
 data class ClipboardPolicy(
@@ -61,9 +77,14 @@ data class IdentifierPolicy(
      * new, still stable identity; the companion app creates it when the policy is first saved.
      */
     val seed: String = "",
+    /** Also spoof build id, fingerprint, hardware, board, SoC, SystemProperties ro.* and the WebView UA. */
+    val fullBuildProfile: Boolean = false,
+    /** Google Advertising ID & App Set ID: ALLOW, RESTRICT (zeroed) or SIMULATE (stable UUID). */
+    val advertisingId: Mode = Mode.DEFAULT,
 ) {
     companion object {
         val SUPPORTED_MODES = listOf(Mode.DEFAULT, Mode.ALLOW, Mode.SIMULATE)
+        val ADVERTISING_MODES = listOf(Mode.DEFAULT, Mode.ALLOW, Mode.RESTRICT, Mode.SIMULATE)
     }
 }
 
@@ -128,6 +149,79 @@ data class TelephonyPolicy(
     }
 }
 
+@Serializable
+data class LocalePolicy(
+    /** ALLOW or SIMULATE. */
+    val mode: Mode = Mode.DEFAULT,
+    /** When true and telephony is SIMULATE, derive locale & timezone from the chosen carrier. */
+    val matchCarrier: Boolean = true,
+    /** BCP-47 language tag (e.g. "en-US", "en-GB", "de-DE"). */
+    val languageTag: String = LocaleProfiles.DEFAULT_TAG,
+    /** IANA time zone ID (e.g. "America/New_York", "Europe/London"). */
+    val timeZoneId: String = LocaleProfiles.DEFAULT_TZ,
+) {
+    companion object {
+        val SUPPORTED_MODES = listOf(Mode.DEFAULT, Mode.ALLOW, Mode.SIMULATE)
+    }
+}
+
+@Serializable
+data class AppListPolicy(
+    /** RESTRICT = hide other user-installed apps from PackageManager queries. */
+    val mode: Mode = Mode.DEFAULT,
+    /** Packages that remain visible even when [mode] is RESTRICT. */
+    val allowedPackages: Set<String> = emptySet(),
+) {
+    companion object {
+        val SUPPORTED_MODES = listOf(Mode.DEFAULT, Mode.ALLOW, Mode.RESTRICT)
+    }
+}
+
+/**
+ * MediaStore collections, identified by the second path segment of a `content://media/<volume>/...`
+ * URI (e.g. `content://media/external/images/media`), so every storage volume is covered.
+ */
+data class MediaSource(val id: String, val label: String, val description: String, val collections: Set<String>)
+
+object MediaSources {
+    const val AUTHORITY = "media"
+
+    val ALL: List<MediaSource> = listOf(
+        MediaSource("images", "Photos & images", "Photos, screenshots and image albums", setOf("images")),
+        MediaSource("video", "Videos", "Recorded and downloaded videos", setOf("video")),
+        MediaSource("audio", "Audio", "Music, voice notes, recordings, albums and playlists", setOf("audio")),
+    )
+
+    /** Mixed collections (every file type in one table); hidden only when all sources are restricted. */
+    val MIXED_COLLECTIONS: Set<String> = setOf("file", "downloads")
+
+    val DEFAULT_RESTRICTED: Set<String> = ALL.map { it.id }.toSet()
+
+    fun byId(id: String): MediaSource? = ALL.firstOrNull { it.id == id }
+
+    fun collectionsOf(ids: Set<String>): Set<String> {
+        val known = ids.mapNotNull { byId(it) }
+        val collections = known.flatMap { it.collections }.toMutableSet()
+        if (known.size == ALL.size) collections += MIXED_COLLECTIONS
+        return collections
+    }
+}
+
+@Serializable
+data class MediaPolicy(
+    /** Camera2 CameraManager and legacy Camera: ALLOW (audit only) or RESTRICT (no cameras, opening fails). */
+    val cameraMode: Mode = Mode.DEFAULT,
+    /** AudioRecord / MediaRecorder: ALLOW (audit only) or RESTRICT (AudioRecord hears silence, MediaRecorder fails to prepare). */
+    val micMode: Mode = Mode.DEFAULT,
+    /** MediaStore ContentResolver/ContentProviderClient queries: ALLOW or RESTRICT (empty cursor). */
+    val mediaStoreMode: Mode = Mode.DEFAULT,
+    val restrictedMediaSources: Set<String> = MediaSources.DEFAULT_RESTRICTED,
+) {
+    companion object {
+        val SUPPORTED_MODES = listOf(Mode.DEFAULT, Mode.ALLOW, Mode.RESTRICT)
+    }
+}
+
 /** A user-facing set of android.hardware.Sensor TYPE_* values that are restricted together. */
 data class SensorGroup(val id: String, val label: String, val description: String, val types: Set<Int>)
 
@@ -174,6 +268,9 @@ data class AppPolicy(
     val network: NetworkPolicy = NetworkPolicy(),
     val contacts: ContactsPolicy = ContactsPolicy(),
     val telephony: TelephonyPolicy = TelephonyPolicy(),
+    val locale: LocalePolicy = LocalePolicy(),
+    val appList: AppListPolicy = AppListPolicy(),
+    val media: MediaPolicy = MediaPolicy(),
     val auditEnabled: Boolean = true,
     val updatedAt: Long = 0L,
     /** Last time a setting that is only read at app start changed (see RestartAdvisor). */
@@ -191,14 +288,27 @@ enum class AuditLevel {
 }
 
 @Serializable
+enum class NewAppAction {
+    /** Do nothing when a new app is installed. */
+    OFF,
+    /** Post a notification tapping straight into the new app's policy editor. */
+    NOTIFY,
+    /** Automatically apply [GlobalSettings.newAppTemplateId] and request scope when supported. */
+    APPLY_TEMPLATE,
+}
+
+@Serializable
 data class CategoryDefaults(
     val location: Mode = Mode.ALLOW,
     val clipboard: Mode = Mode.ALLOW,
     val identifiers: Mode = Mode.ALLOW,
+    val advertising: Mode = Mode.ALLOW,
     val sensors: Mode = Mode.ALLOW,
     val network: Mode = Mode.ALLOW,
     val contacts: Mode = Mode.ALLOW,
     val telephony: Mode = Mode.ALLOW,
+    val appList: Mode = Mode.ALLOW,
+    val media: Mode = Mode.ALLOW,
 )
 
 @Serializable
@@ -212,13 +322,23 @@ data class GlobalSettings(
     val maxEvents: Int = 5_000,
     /** Post a (rate-limited) notification when a policy blocks an access. */
     val notifyRestricted: Boolean = false,
+    /** Notify when an app hits [alertThresholdPerHour] events in one hour (0 = disabled). */
+    val alertThresholdPerHour: Int = 0,
+    /** Categories monitored by [alertThresholdPerHour]. */
+    val alertCategories: Set<Category> = DEFAULT_ALERT_CATEGORIES,
+    /** Action taken when a new user app is installed. */
+    val newAppAction: NewAppAction = NewAppAction.OFF,
+    /** Template ID used when [newAppAction] is [NewAppAction.APPLY_TEMPLATE]. */
+    val newAppTemplateId: String = "builtin.antitrack",
 ) {
     companion object {
         /** Category defaults may only be ALLOW or RESTRICT: SIMULATE needs per-app values. */
         val DEFAULT_CHOICES = listOf(Mode.ALLOW, Mode.RESTRICT)
+        val DEFAULT_ALERT_CATEGORIES: Set<Category> = setOf(Category.LOCATION, Category.CLIPBOARD, Category.CONTACTS, Category.MEDIA)
         const val MIN_RETENTION_DAYS = 1
         const val MAX_RETENTION_DAYS = 365
         const val MIN_MAX_EVENTS = 100
         const val MAX_MAX_EVENTS = 100_000
+        const val MAX_ALERT_THRESHOLD = 500
     }
 }

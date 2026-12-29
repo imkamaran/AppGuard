@@ -29,19 +29,47 @@ class TemplatesTest {
     @Test
     fun applyingKeepsPerAppValues() {
         val p = Templates.apply(Templates.BUILT_IN.first(), existing)
-        assertEquals(existing.identifiers, p.identifiers)
+        assertEquals(existing.identifiers.seed, p.identifiers.seed)
+        assertEquals(existing.identifiers.deviceProfile, p.identifiers.deviceProfile)
         assertEquals(1.0, p.location.latitude, 0.0)
         assertEquals(existing.packageName, p.packageName)
     }
 
     @Test
-    fun templatesNeverCarrySimulation() {
+    fun templatesCarrySimulationOnlyWhereItUsesPerAppValues() {
         val t = Templates.fromPolicy("u1", "From app", existing)
-        assertEquals(Mode.DEFAULT, t.location) // SIMULATE is not template-able
-        val forged = Templates.sanitize(PolicyTemplate("x", "  ", clipboard = Mode.SIMULATE, sensorGroups = setOf("motion", "bogus")))
+        assertEquals(Mode.DEFAULT, t.location) // needs per-app coordinates
+        assertEquals(Mode.SIMULATE, t.androidId) // derived from each app's own seed
+        assertEquals(Mode.SIMULATE, t.deviceInfo) // each app keeps its own profile
+        val forged = Templates.sanitize(
+            PolicyTemplate("x", "  ", clipboard = Mode.SIMULATE, appList = Mode.SIMULATE, locale = Mode.RESTRICT, sensorGroups = setOf("motion", "bogus")),
+        )
         assertEquals(Mode.DEFAULT, forged.clipboard)
+        assertEquals(Mode.DEFAULT, forged.appList)
+        assertEquals(Mode.DEFAULT, forged.locale)
         assertEquals(setOf("motion"), forged.sensorGroups)
         assertEquals("Template", forged.name)
+    }
+
+    @Test
+    fun simulateTemplateUsesEachAppsOwnIdentity() {
+        val disguise = Templates.byId(emptyList(), "builtin.disguise")!!
+        val other = existing.copy(packageName = "com.example.other", identifiers = existing.identifiers.copy(seed = "ffeeddccbbaa99887766554433221100"))
+        val a = PolicyResolver.resolve(existing.packageName, Templates.apply(disguise, existing), GlobalSettings())!!.effective
+        val b = PolicyResolver.resolve(other.packageName, Templates.apply(disguise, other), GlobalSettings())!!.effective
+        assertEquals(Mode.SIMULATE, a.advertising)
+        assertTrue(a.syntheticAdId != b.syntheticAdId)
+        assertTrue(a.syntheticAndroidId != b.syntheticAndroidId)
+    }
+
+    @Test
+    fun cloneCopiesSettingsWithAFreshSeed() {
+        val source = existing.copy(enabled = true, appList = AppListPolicy(Mode.RESTRICT, setOf("com.example.target", "com.example.ok")))
+        val c = PolicyClone.clone(source, "com.example.target", "ffeeddccbbaa99887766554433221100")
+        assertEquals("com.example.target", c.packageName)
+        assertEquals(source.location, c.location)
+        assertEquals("ffeeddccbbaa99887766554433221100", c.identifiers.seed)
+        assertEquals(setOf("com.example.ok"), c.appList.allowedPackages)
     }
 
     @Test

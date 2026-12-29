@@ -1,9 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
+    <!-- The eye and diagonal cut are transparent so the mark also works when tinted. -->
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M12,1L3,5v6c0,5.55 3.84,10.74 9,12 5.16,-1.26 9,-6.45 9,-12V5L12,1zm0,10.99h7c-0.53,4.12 -3.28,7.79 -7,8.94V12H5V6.3l7,-3.11v8.8z"/>
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M12,0.8 L22,4.5 V10 C22,16 18,20.7 12,23.2 C6,20.7 2,16 2,10 V4.5 Z
+            M5.6,6 L7,4.6 L9.35,6.95 Q10.6,6.5 12,6.5 C15.4,6.5 18.2,8.6 20,11 Q18.55,13 16.45,14.05 L18.2,15.8 L16.8,17.2 L14.65,15.05 Q13.4,15.5 12,15.5 C8.6,15.5 5.8,13.4 4,11 Q5.45,9 7.55,7.95 Z
+            M10.7,8.3 A3,3 0,0 1,14.7,12.3 Z
+            M13.3,13.7 A3,3 0,0 1,9.3,9.7 Z" />
 </vector>

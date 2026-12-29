@@ -1,6 +1,5 @@
 package io.github.imkamaran.appguard.config
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.AtomicFile
@@ -11,7 +10,12 @@ import io.github.imkamaran.appguard.policy.AppPolicy
 import io.github.imkamaran.appguard.policy.ConfigState
 import io.github.imkamaran.appguard.policy.GlobalSettings
 import io.github.imkamaran.appguard.policy.IdentifierPolicy
+import io.github.imkamaran.appguard.policy.IdentityPersona
+import io.github.imkamaran.appguard.policy.IdentityPersonas
+import io.github.imkamaran.appguard.policy.PolicyClone
 import io.github.imkamaran.appguard.policy.PolicySchema
+import io.github.imkamaran.appguard.policy.SavedLocation
+import io.github.imkamaran.appguard.policy.SavedLocations
 import io.github.imkamaran.appguard.policy.ProtectedPackages
 import io.github.imkamaran.appguard.policy.PolicyTemplate
 import io.github.imkamaran.appguard.policy.RestartAdvisor
@@ -27,7 +31,7 @@ import java.io.File
 import java.util.concurrent.Executors
 
 data class PublishStatus(
-    /** True when LSPosed provides the cross-process preference file (module active). */
+    /** True when the libxposed framework provides RemotePreferences (module active). */
     val remoteAvailable: Boolean,
     val lastPublishedAt: Long = 0L,
     val error: String? = null,
@@ -37,10 +41,10 @@ data class PublishStatus(
  * Source of truth for policies.
  *
  * - Canonical copy: `files/config.json`, written atomically. Survives the module being inactive.
- * - Published copy: the "policies" SharedPreferences opened with MODE_WORLD_READABLE. With
- *   `xposedsharedprefs` LSPosed/Vector stores that file in its own directory and lets only
- *   processes in the module's scope read it (no world-readable file in app data). Every change,
- *   and every start of this app, republishes the complete config and removes stale keys.
+ * - Published copy: the "policies" group in libxposed RemotePreferences. The framework stores the
+ *   values and pushes updates to hooked processes in module scope via
+ *   `SharedPreferences.OnSharedPreferenceChangeListener`. Every change, and every start / service
+ *   bind of this app, republishes the complete config and removes stale keys.
  */
 class PolicyRepository(context: Context) {
     private val appContext = context.applicationContext
@@ -85,6 +89,30 @@ class PolicyRepository(context: Context) {
     fun rotateIdentity(packageName: String) = updatePolicy(packageName) {
         it.copy(identifiers = it.identifiers.copy(seed = SyntheticIds.newSeed()))
     }
+
+    /** Applies a coherent persona (device, carrier, locale, coordinates) with a fresh identity seed. */
+    fun applyPersona(packageName: String, persona: IdentityPersona) = updatePolicy(packageName) {
+        IdentityPersonas.apply(persona, it)
+    }
+
+    /** Copies [source]'s policy to [targets]; every copy gets its own identity seed. */
+    fun clonePolicy(source: String, targets: List<String>) = mutate { s ->
+        val from = s.policies[source] ?: return@mutate s
+        val now = System.currentTimeMillis()
+        val updated = s.policies.toMutableMap()
+        targets.filter { it != source && PolicySchema.isValidPackageName(it) && !ProtectedPackages.isProtected(it) }.forEach { pkg ->
+            val existing = updated[pkg]
+            val next = PolicyClone.clone(from, pkg, SyntheticIds.newSeed()).copy(updatedAt = now)
+            updated[pkg] = stampStartupChange(existing, next, now)
+        }
+        s.copy(policies = updated)
+    }
+
+    fun saveLocation(location: SavedLocation) = mutate { s ->
+        s.copy(savedLocations = SavedLocations.sanitize(s.savedLocations.filter { it.id != location.id } + location))
+    }
+
+    fun removeSavedLocation(id: String) = mutate { s -> s.copy(savedLocations = s.savedLocations.filter { it.id != id }) }
 
     /** Re-publishes the current config, e.g. after the module was activated. */
     fun republish() = io.execute { publish(_state.value) }
@@ -152,7 +180,7 @@ class PolicyRepository(context: Context) {
     private fun readCanonical(): ConfigState {
         if (!file.baseFile.exists()) return ConfigState()
         return try {
-            val raw = file.readFully().toString(Charsets.UTF_8)
+            val raw = PolicySchema.stripBom(file.readFully().toString(Charsets.UTF_8))
             val decoded = PolicySchema.json.decodeFromString(ConfigState.serializer(), raw)
             // Drop records whose key and content disagree, or that name protected packages.
             decoded.copy(
@@ -160,6 +188,7 @@ class PolicyRepository(context: Context) {
                 policies = decoded.policies.filter { (k, v) ->
                     k == v.packageName && PolicySchema.isValidPackageName(k) && !ProtectedPackages.isProtected(k)
                 },
+                savedLocations = SavedLocations.sanitize(decoded.savedLocations),
             )
         } catch (e: SerializationException) {
             quarantine(e)
@@ -188,22 +217,18 @@ class PolicyRepository(context: Context) {
         }
     }
 
-    @SuppressLint("WorldReadableFiles")
-    private fun remotePrefs(): SharedPreferences? {
-        if (!ModuleStatus.isActive) return null
-        return try {
-            @Suppress("DEPRECATION")
-            appContext.getSharedPreferences(PolicySchema.PREFS_NAME, Context.MODE_WORLD_READABLE)
-        } catch (_: SecurityException) {
-            // Framework did not take over the preference file (module inactive or too old).
-            null
-        }
-    }
+    private fun remotePrefs(): SharedPreferences? =
+        ModuleStatus.getRemotePreferences(PolicySchema.PREFS_NAME)
 
     private fun publish(state: ConfigState) {
         val prefs = remotePrefs()
         if (prefs == null) {
-            _publish.value = PublishStatus(remoteAvailable = false, error = "Module not active: hooked apps cannot read the configuration.")
+            val message = if (ModuleStatus.isActive && !ModuleStatus.supportsRemotePrefs) {
+                "Framework does not support RemotePreferences: hooked apps cannot read the configuration."
+            } else {
+                "Module not active: hooked apps cannot read the configuration."
+            }
+            _publish.value = PublishStatus(remoteAvailable = false, error = message)
             return
         }
         val wanted = HashMap<String, Any>()
@@ -219,7 +244,7 @@ class PolicyRepository(context: Context) {
                 is String -> editor.putString(k, v)
             }
         }
-        // commit(), not apply(): hooked processes poll the file, so it must be on disk now.
+        // commit(), not apply(): synchronously send changes to the framework and report errors.
         val ok = editor.commit()
         AuditVisibility.grant(appContext, state.policies.values.filter { it.enabled }.map { it.packageName })
         _publish.value = if (ok) {

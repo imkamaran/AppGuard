@@ -169,9 +169,43 @@ class AuditRepository(context: Context) {
         }
     }
 
+    /** Accesses (coalesced counts summed) of [category] by [packageName] since [since]. */
+    fun countSince(packageName: String, category: Category, since: Long): Int =
+        helper.readableDatabase.rawQuery(
+            "SELECT COALESCE(SUM(count), 0) FROM $T_EVENTS WHERE pkg = ? AND category = ? AND ts >= ? AND action IN ('OBSERVED', 'RESTRICTED', 'SIMULATED')",
+            arrayOf(packageName, category.name, since.toString()),
+        ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+
+    /**
+     * Accesses per privacy category in [buckets] equal time slices from [since] to [now]
+     * (coalesced counts summed); categories without events are absent.
+     */
+    fun categoryTimeline(since: Long, now: Long, buckets: Int, packageName: String? = null): Map<Category, IntArray> {
+        val span = ((now - since) / buckets).coerceAtLeast(1L)
+        val where = StringBuilder("ts >= ? AND category != 'SYSTEM' AND action IN ('OBSERVED', 'RESTRICTED', 'SIMULATED')")
+        val args = mutableListOf(since.toString())
+        if (packageName != null) { where.append(" AND pkg = ?"); args += packageName }
+        val sql = "SELECT category, (ts - $since) / $span AS b, SUM(count) FROM $T_EVENTS WHERE $where GROUP BY category, b"
+        val out = LinkedHashMap<Category, IntArray>()
+        helper.readableDatabase.rawQuery(sql, args.toTypedArray()).use { c ->
+            while (c.moveToNext()) {
+                val cat = enumOr(c.getString(0), Category.SYSTEM)
+                if (cat == Category.SYSTEM) continue
+                val b = c.getLong(1).toInt().coerceIn(0, buckets - 1)
+                out.getOrPut(cat) { IntArray(buckets) }[b] += c.getInt(2)
+            }
+        }
+        return out
+    }
+
     fun lastHookReportTime(packageName: String): Long? =
         helper.readableDatabase.rawQuery("SELECT MAX(ts) FROM $T_HOOKS WHERE pkg = ?", arrayOf(packageName)).use { c ->
             if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null
+        }
+
+    fun latestActivity(): Map<String, Long> =
+        helper.readableDatabase.rawQuery("SELECT pkg, MAX(ts) FROM $T_EVENTS WHERE category != 'SYSTEM' GROUP BY pkg", null).use { c ->
+            buildMap { while (c.moveToNext()) put(c.getString(0), c.getLong(1)) }
         }
 
     fun allLastHookReportTimes(): Map<String, Long> =

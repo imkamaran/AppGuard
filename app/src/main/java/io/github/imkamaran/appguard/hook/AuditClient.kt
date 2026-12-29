@@ -3,7 +3,6 @@ package io.github.imkamaran.appguard.hook
 import android.net.Uri
 import android.os.Bundle
 import android.os.Process
-import android.app.AndroidAppHelper
 import io.github.imkamaran.appguard.policy.AuditAction
 import io.github.imkamaran.appguard.policy.AuditCodec
 import io.github.imkamaran.appguard.policy.AuditEvent
@@ -131,7 +130,7 @@ internal class AuditClient(private val packageName: String) {
         }
         if (batch.isEmpty()) return
 
-        val app = AndroidAppHelper.currentApplication()
+        val app = AppContext.currentApplication()
         if (app == null) {
             // Too early in process start; keep a bounded backlog and try again shortly.
             keepForRetry(batch)

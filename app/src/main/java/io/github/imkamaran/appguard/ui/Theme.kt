@@ -30,19 +30,23 @@ private val Light = lightColorScheme(
 )
 
 private val Dark = darkColorScheme(
-    primary = Color(0xFF8AD6BA),
-    onPrimary = Color(0xFF00382A),
-    primaryContainer = Color(0xFF00513F),
-    onPrimaryContainer = Color(0xFFA6F2D6),
-    secondary = Color(0xFFB3CCC0),
-    secondaryContainer = Color(0xFF354B42),
-    onSecondaryContainer = Color(0xFFCEE9DB),
-    tertiary = Color(0xFFA6CCDF),
-    tertiaryContainer = Color(0xFF254B5B),
-    onTertiaryContainer = Color(0xFFC2E8FC),
+    primary = Color(0xFFB7C5FF),
+    onPrimary = Color(0xFF172D61),
+    primaryContainer = Color(0xFF304578),
+    onPrimaryContainer = Color(0xFFDCE2FF),
+    secondary = Color(0xFFC1C6DD),
+    secondaryContainer = Color(0xFF3F465C),
+    onSecondaryContainer = Color(0xFFE0E5FC),
+    tertiary = Color(0xFFDEBCE6),
+    tertiaryContainer = Color(0xFF563C62),
+    onTertiaryContainer = Color(0xFFFAD8FF),
     error = Color(0xFFFFB4AB),
-    background = Color(0xFF0F1512),
-    surface = Color(0xFF0F1512),
+    background = Color(0xFF11131C),
+    surface = Color(0xFF11131C),
+    surfaceContainerLow = Color(0xFF191C29),
+    surfaceContainer = Color(0xFF1F2332),
+    surfaceContainerHigh = Color(0xFF292E40),
+    surfaceContainerHighest = Color(0xFF34394B),
 )
 
 /** Whether the app should currently render dark, given the user's choice. */

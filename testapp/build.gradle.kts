@@ -34,3 +34,9 @@ android {
         abortOnError = false
     }
 }
+
+dependencies {
+    implementation(libs.play.services.location)
+    implementation(libs.play.services.ads.identifier)
+    implementation(libs.play.services.appset)
+}

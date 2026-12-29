@@ -29,39 +29,43 @@ internal object SensorHooks {
     fun install(rt: HookRuntime): String {
         val sm = SensorManager::class.java
         val counts = linkedMapOf(
-            "getSensorList" to hookAllDeclared(sm, "getSensorList", SensorList(rt)),
-            "getDefaultSensor" to hookAllDeclared(sm, "getDefaultSensor", DefaultSensor(rt)),
-            "registerListener" to hookAllDeclared(sm, "registerListener", Register(rt, "SensorManager.registerListener")),
-            "requestTriggerSensor" to hookAllDeclared(sm, "requestTriggerSensor", Register(rt, "SensorManager.requestTriggerSensor")),
+            "getSensorList" to hookAllDeclared(rt.xposed, sm, "getSensorList", SensorList(rt)),
+            "getDefaultSensor" to hookAllDeclared(rt.xposed, sm, "getDefaultSensor", DefaultSensor(rt)),
+            "registerListener" to hookAllDeclared(rt.xposed, sm, "registerListener", Register(rt, "SensorManager.registerListener")),
+            "requestTriggerSensor" to hookAllDeclared(rt.xposed, sm, "requestTriggerSensor", Register(rt, "SensorManager.requestTriggerSensor")),
         )
         check(counts.getValue("registerListener") > 0) { "SensorManager.registerListener not found" }
         return "overloads hooked: " + counts.entries.joinToString { "${it.key}=${it.value}" }
     }
 
     private class SensorList(rt: HookRuntime) : GuardedHook(rt, Feature.SENSORS, depth) {
-        override fun after(param: MethodHookParam, policy: EffectivePolicy) {
-            if (policy.sensors != Mode.RESTRICT || param.hasThrowable()) return
-            val list = param.result as? List<*> ?: return
+        override val hasAfter: Boolean get() = true
+
+        override fun after(call: MethodCall, policy: EffectivePolicy) {
+            if (policy.sensors != Mode.RESTRICT || call.hasThrowable) return
+            val list = call.result as? List<*> ?: return
             val kept = list.filter { (it as? Sensor)?.type !in policy.restrictedSensorTypes }
             if (kept.size == list.size) return
-            param.result = java.util.Collections.unmodifiableList(kept)
+            call.result = java.util.Collections.unmodifiableList(kept)
             runtime.record(policy, Category.SENSORS, "SensorManager.getSensorList", Mode.RESTRICT, AuditAction.RESTRICTED, Outcome.SUCCEEDED, "hid ${list.size - kept.size} sensors")
         }
     }
 
     private class DefaultSensor(rt: HookRuntime) : GuardedHook(rt, Feature.SENSORS, depth) {
-        override fun after(param: MethodHookParam, policy: EffectivePolicy) {
-            if (policy.sensors != Mode.RESTRICT || param.hasThrowable()) return
-            val type = param.args.getOrNull(0) as? Int ?: return
+        override val hasAfter: Boolean get() = true
+
+        override fun after(call: MethodCall, policy: EffectivePolicy) {
+            if (policy.sensors != Mode.RESTRICT || call.hasThrowable) return
+            val type = call.args.getOrNull(0) as? Int ?: return
             if (type !in policy.restrictedSensorTypes) return
-            param.result = null
+            call.result = null
             runtime.record(policy, Category.SENSORS, "SensorManager.getDefaultSensor", Mode.RESTRICT, AuditAction.RESTRICTED, Outcome.SUCCEEDED, SensorGroups.label(type))
         }
     }
 
     private class Register(rt: HookRuntime, private val api: String) : GuardedHook(rt, Feature.SENSORS, depth) {
-        override fun before(param: MethodHookParam, policy: EffectivePolicy) {
-            val sensor = param.args.firstOrNull { it is Sensor } as? Sensor
+        override fun before(call: MethodCall, policy: EffectivePolicy) {
+            val sensor = call.args.firstOrNull { it is Sensor } as? Sensor
             // Allow is "audit only": keep registration events whenever auditing is on for this app.
             val observeLevel = if (policy.auditLevel == AuditLevel.OFF) AuditLevel.OFF else AuditLevel.VERBOSE
             if (sensor == null) {
@@ -70,7 +74,7 @@ internal object SensorHooks {
             }
             val label = SensorGroups.label(sensor.type)
             if (policy.sensors == Mode.RESTRICT && sensor.type in policy.restrictedSensorTypes) {
-                param.result = false
+                call.result = false
                 runtime.record(policy, Category.SENSORS, api, Mode.RESTRICT, AuditAction.RESTRICTED, Outcome.SUCCEEDED, "refused $label")
             } else {
                 runtime.audit.record(observeLevel, Category.SENSORS, api, policy.sensors, AuditAction.OBSERVED, Outcome.SUCCEEDED, "registered $label")

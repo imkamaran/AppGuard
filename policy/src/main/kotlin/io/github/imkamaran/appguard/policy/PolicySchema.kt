@@ -24,11 +24,13 @@ data class ConfigState(
     val ui: UiSettings = UiSettings(),
     /** User-defined templates; built-in ones live in Templates.BUILT_IN and are never stored. */
     val templates: List<PolicyTemplate> = emptyList(),
+    /** User-saved favorite location coordinates; offline only. */
+    val savedLocations: List<SavedLocation> = emptyList(),
 )
 
 /**
  * Layout of the preference file shared between the companion app (writer) and hooked processes
- * (readers, through LSPosed's XSharedPreferences).
+ * (readers, through libxposed RemotePreferences).
  *
  * ```
  * schema            Int     SCHEMA_VERSION of the writer
@@ -62,6 +64,9 @@ object PolicySchema {
     }
 
     fun policyKey(packageName: String): String = POLICY_KEY_PREFIX + packageName
+
+    /** Removes a leading UTF-8 byte-order mark, which tools on Windows add and JSON parsers reject. */
+    fun stripBom(text: String): String = text.removePrefix("﻿")
 
     fun isValidPackageName(name: String): Boolean = name.length <= 255 && PACKAGE_NAME.matches(name)
 
@@ -104,5 +109,6 @@ object PolicySchema {
     fun sanitize(settings: GlobalSettings): GlobalSettings = settings.copy(
         retentionDays = settings.retentionDays.coerceIn(GlobalSettings.MIN_RETENTION_DAYS, GlobalSettings.MAX_RETENTION_DAYS),
         maxEvents = settings.maxEvents.coerceIn(GlobalSettings.MIN_MAX_EVENTS, GlobalSettings.MAX_MAX_EVENTS),
+        alertThresholdPerHour = settings.alertThresholdPerHour.coerceIn(0, GlobalSettings.MAX_ALERT_THRESHOLD),
     )
 }
